@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sky Clock</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:"Bricolage Grotesque",system-ui,sans-serif;color:#fff;overflow:hidden;background:#1b2a55}
+canvas{position:fixed;inset:0;z-index:1}
+.stage{position:fixed;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.4vmin;padding-bottom:12vh;text-align:center;
+  text-shadow:0 2px 18px rgba(0,0,0,.28)}
+.hello{font-size:clamp(1rem,3.2vmin,1.7rem);font-weight:500;letter-spacing:.01em;opacity:.95}
+.clock{display:flex;align-items:center;gap:.12em;font-size:clamp(3rem,min(17vw,27vh),10.5rem);font-weight:800;line-height:1}
+.group{display:flex;gap:.06em}
+.reel{width:.66em;height:1.12em;overflow:hidden;border-radius:.17em;position:relative;
+  background:linear-gradient(rgba(255,255,255,.22),rgba(255,255,255,.08));border:1px solid rgba(255,255,255,.38);
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 .1em .3em rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.4)}
+.reel::after{content:"";position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(0,0,0,.18)}
+.col{transition:transform .75s cubic-bezier(.65,0,.25,1)}
+.col span{display:block;height:1.12em;line-height:1.12em}
+.dots{display:flex;flex-direction:column;gap:.18em;margin:0 .02em;animation:pulse 1s ease-in-out infinite}
+.dots i{width:.1em;height:.1em;border-radius:50%;background:#fff}
+@keyframes pulse{50%{opacity:.3}}
+.small{font-size:.4em;align-self:flex-end;margin:0 0 .1em .25em}
+.small .reel{border-radius:.2em}
+.ap{font-size:.18em;font-weight:500;align-self:flex-start;margin:.7em 0 0 .6em;padding:.3em .9em;border:1px solid rgba(255,255,255,.5);border-radius:999px}
+.date{font-size:clamp(.85rem,2.4vmin,1.2rem);font-weight:500;opacity:.9}
+.ctl{position:fixed;z-index:3;left:0;right:0;bottom:calc(16px + env(safe-area-inset-bottom,0px));display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center;padding:0 16px}
+.ctl>*{font:inherit;font-size:13px;font-weight:500;color:#fff;background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.25);
+  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:999px;padding:9px 16px}
+.ctl button{cursor:pointer;transition:background .2s}
+.ctl button:hover{background:rgba(0,0,0,.45)}
+.ctl label{display:flex;align-items:center;gap:10px}
+input[type=range]{width:min(260px,40vw);accent-color:#ffd36b}
+button:focus-visible,input:focus-visible{outline:2px solid #ffd36b;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="stage">
+  <div class="hello" id="hello"></div>
+  <div class="clock">
+    <div class="group" id="hh"></div>
+    <div class="dots"><i></i><i></i></div>
+    <div class="group" id="mm"></div>
+    <div class="small"><div class="group" id="ss"></div></div>
+    <div class="ap" id="ap"></div>
+  </div>
+  <div class="date" id="date"></div>
+</div>
+<div class="ctl">
+  <label>Preview the day <input id="sl" type="range" min="0" max="1439" step="1" aria-label="Preview the sky at another time"><span id="lbl">Live</span></label>
+  <button id="live" type="button">Back to live</button>
+  <button id="fmt" type="button">12 / 24h</button>
+</div>
+<script>
+const TAU = Math.PI * 2, cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const $ = id => document.getElementById(id), pad = n => String(n).padStart(2, "0");
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let W, H, D, ov = null, hour12 = true, lastSec = -1;
+try { hour12 = localStorage.getItem("sky12") !== "0"; } catch {}
+
+/* ---------- sky colours through the day: [hour, top, bottom] ---------- */
+const STOPS = [[0,[8,10,40],[30,25,80]],[5,[20,24,70],[90,60,120]],[6.5,[90,110,190],[255,170,120]],[9,[70,150,230],[180,220,250]],
+  [12,[40,130,240],[150,215,255]],[16,[60,140,225],[200,225,245]],[18.5,[90,70,160],[255,120,90]],[20,[40,35,100],[150,70,120]],[24,[8,10,40],[30,25,80]]];
+const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+const rgb = (c, a = 1) => `rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+function sky(h) {
+  let i = 0; while (i < STOPS.length - 2 && h >= STOPS[i + 1][0]) i++;
+  const A = STOPS[i], B = STOPS[i + 1]; let t = (h - A[0]) / (B[0] - A[0]); t = t * t * (3 - 2 * t);
+  return {top: mix(A[1], B[1], t), bot: mix(A[2], B[2], t)};
+}
+const starAlpha = h => h < 5.5 || h > 20.5 ? 1 : h < 7 ? (7 - h) / 1.5 : h > 19 ? (h - 19) / 1.5 : 0;
+
+/* ---------- rolling digit reels ---------- */
+function reel(parent) {
+  const r = document.createElement("div"); r.className = "reel";
+  const c = document.createElement("div"); c.className = "col";
+  c.innerHTML = [..."01234567890123456789"].map(d => `<span>${d}</span>`).join("");
+  r.appendChild(c); parent.appendChild(r);
+  let cur = 0;
+  const go = (i, anim) => { c.style.transition = anim ? "" : "none"; c.style.transform = `translateY(${-i * 1.12}em)`; };
+  return d => {
+    if (d === cur) return;
+    const t = d > cur ? d : d + 10;                       // always roll forward
+    go(t, !reduce);
+    if (t >= 10) setTimeout(() => { go(t - 10, false); c.offsetHeight; }, reduce ? 0 : 800);
+    cur = d;
+  };
+}
+const R = {hh: [reel($("hh")), reel($("hh"))], mm: [reel($("mm")), reel($("mm"))], ss: [reel($("ss")), reel($("ss"))]};
+const put = (k, v) => { R[k][0](Math.floor(v / 10)); R[k][1](v % 10); };
+
+function greeting(h) { return h >= 5 && h < 12 ? "Good morning" : h < 17 && h >= 12 ? "Good afternoon" : h >= 17 && h < 21 ? "Good evening" : "Good night"; }
+function tick(n, skyH) {
+  let h = n.getHours(), ap = "";
+  if (hour12) { ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; }
+  put("hh", h); put("mm", n.getMinutes()); put("ss", n.getSeconds()); $("ap").textContent = ap;
+  $("date").textContent = n.toLocaleDateString(undefined, {weekday: "long", month: "long", day: "numeric", year: "numeric"});
+  if (ov === null) { const m = n.getHours() * 60 + n.getMinutes(); $("sl").value = m; $("lbl").textContent = "Live"; }
+}
+
+/* ---------- scene ---------- */
+const stars = Array.from({length: 130}, () => ({x: Math.random(), y: Math.random() * .75, f: 1 + Math.random() * 2, p: Math.random() * 6, r: Math.random()}));
+const clouds = Array.from({length: 6}, () => ({x: Math.random(), y: .08 + Math.random() * .38, s: .6 + Math.random() * .9, v: .004 + Math.random() * .008}));
+const PUFFS = [[-1, .1, .8], [0, -.25, 1.1], [1, .05, .9], [.45, .2, .7]];
+
+function glow(x, y, r, col, a) {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, rgb(col, a)); g.addColorStop(1, rgb(col, 0));
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill();
+}
+function draw(now, h, dt) {
+  const {top, bot} = sky(h), u = Math.min(W, H), hz = H * .8, sa = starAlpha(h), day = 1 - sa;
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, rgb(top)); g.addColorStop(1, rgb(bot));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = "#fff";                                                 // stars
+  if (sa > 0) for (const s of stars) {
+    ctx.globalAlpha = sa * (.35 + .65 * (.5 + .5 * Math.sin(now / 1000 * s.f + s.p)));
+    ctx.beginPath(); ctx.arc(s.x * W, s.y * H, .5 + s.r * 1.2, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  const pos = p => [W * (.08 + .84 * p), hz + H * .05 - Math.sin(Math.PI * p) * hz * .85];
+  const sp = (h - 5.5) / 13;                                              // sun
+  if (sp >= 0 && sp <= 1) {
+    const [x, y] = pos(sp), col = mix([255, 245, 190], [255, 120, 50], Math.pow(1 - Math.sin(Math.PI * sp), 1.5));
+    glow(x, y, u * .6, col, .35); glow(x, y, u * .22, col, .7);
+    ctx.fillStyle = rgb(mix(col, [255, 255, 255], .5)); ctx.beginPath(); ctx.arc(x, y, u * .055, 0, TAU); ctx.fill();
+  }
+  const mp = ((h - 18.5 + 24) % 24) / 11;                                 // moon
+  if (mp >= 0 && mp <= 1) {
+    const [x, y] = pos(mp);
+    glow(x, y, u * .3, [190, 210, 255], .35);
+    ctx.fillStyle = "#eef2ff"; ctx.beginPath(); ctx.arc(x, y, u * .04, 0, TAU); ctx.fill();
+    ctx.fillStyle = "rgba(120,130,170,.35)";
+    [[-.012, -.01, .009], [.014, .006, .012], [-.004, .02, .007]].forEach(([a, b, r]) => { ctx.beginPath(); ctx.arc(x + a * u, y + b * u, r * u, 0, TAU); ctx.fill(); });
+  }
+
+  const cc = mix([255, 255, 255], bot, .35);                              // clouds
+  for (const c of clouds) {
+    if (!reduce) c.x = (c.x + c.v * dt + 1.3) % 1.3;
+    const cx = (c.x - .15) * W, cy = c.y * H, z = 60 * c.s * (u / 700 + .5);
+    for (const [dx, dy, r] of PUFFS) glow(cx + dx * z, cy + dy * z, z * r * 1.5, cc, .5 * day + .12);
+  }
+
+  for (let i = 0; i < 3; i++) {                                           // hills
+    const base = hz - H * .02 + i * H * .06, amp = H * (.05 - .008 * i), ph = i * 2.3;
+    ctx.fillStyle = rgb(mix(bot, [12, 10, 35], .35 + .22 * i));
+    ctx.beginPath(); ctx.moveTo(0, H);
+    for (let x = 0; x <= W + 8; x += 8) ctx.lineTo(x, base + Math.sin(x / W * 5 + ph) * amp + Math.sin(x / W * 11 + ph * 2) * amp * .45);
+    ctx.lineTo(W, H); ctx.fill();
+  }
+}
+
+let prev = performance.now();
+function frame(now) {
+  const dt = (now - prev) / 1000; prev = now;
+  const n = new Date(), real = n.getHours() + n.getMinutes() / 60 + n.getSeconds() / 3600;
+  const h = ov === null ? real : ov;
+  if (n.getSeconds() !== lastSec) { lastSec = n.getSeconds(); tick(n, h); }
+  $("hello").textContent = greeting(h);
+  ctx.setTransform(D, 0, 0, D, 0, 0); draw(now, h, dt);
+  requestAnimationFrame(frame);
+}
+function resize() { D = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; cv.width = W * D; cv.height = H * D; cv.style.width = W + "px"; cv.style.height = H + "px"; }
+addEventListener("resize", resize);
+
+$("sl").addEventListener("input", e => { ov = e.target.value / 60; $("lbl").textContent = pad(Math.floor(ov)) + ":" + pad(e.target.value % 60); });
+$("live").onclick = () => { ov = null; lastSec = -1; };
+$("fmt").onclick = () => { hour12 = !hour12; try { localStorage.setItem("sky12", hour12 ? "1" : "0"); } catch {} lastSec = -1; };
+
+resize(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
